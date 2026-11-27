@@ -14,12 +14,11 @@ enable the module and set its key (invariant 8).
 ## Commands
 
 ```bash
-npm install
 npm run dev            # :3000, embedded Postgres in .data/pglite when DATABASE_URL is unset
-npm run check          # typecheck + typecheck:modules + lint + test — must pass before you're done
+npm run check          # must pass before you're done
 npm run build          # must pass with NO env vars set
-npm run smoke          # against the running dev server, read-only: pages (canonical, noindex, one <main>, no cookies), feeds, og:images, links on /, /uploads 404s, unlisted posts (with an MCP key), health, MCP (MCP_DEV_KEY)
-npm run e2e            # against the running dev server, WRITES then cleans up: sign-up → admin → edit content → publish → contact → MCP
+npm run smoke          # against the running dev server, read-only (MCP checks need MCP_DEV_KEY)
+npm run e2e            # against the running dev server, WRITES then cleans up
 npm run setup -- --profile site   # a landing page + blog with no SaaS (OPENSHIPKIT_PROFILE=site; docs/site-profile.md)
 npm run setup -- --billing stripe --email smtp --tenancy org   # choices as flags; with no options in a terminal it asks
 npm run ds:sync -- --from <design-system>   # dry run; --apply to copy tokens + ui/ from the design system (below)
@@ -38,21 +37,20 @@ need no database.
 
 | Path | What lives there | Rule |
 |---|---|---|
-| `src/app/` | Routes only, including `uploads/[...path]` (public media), `api/admin/media` (upload) and `api/indexnow/[key]` (the IndexNow key file) | Pages compose components; actions/handlers call services |
-| `src/core/` | Domain types, contracts (`DataStore`, `BillingProvider`), zod schemas, `CONTENT_KEYS` | No I/O, imports nothing from the app |
-| `src/server/` | `env.ts`, registries (`data`, `auth`, `billing`, `email`), `session.ts`, `rate-limit.ts` | `import "server-only"` |
+| `src/app/` | Routes only | Pages compose components; actions/handlers call services |
+| `src/core/` | Domain types, contracts, zod schemas, `CONTENT_KEYS` | No I/O, imports nothing from the app |
+| `src/server/` | env, registries, session, rate limit | `import "server-only"` |
 | `src/server/services/` | **The write path**: validate (zod) → DataStore → `recordAudit` | Admin, forms and MCP all call these |
-| `src/server/mcp/` | MCP protocol + tools (`tools/*.ts`) | Tools call services, never the DataStore |
-| `src/adapters/` | `auth/better-auth`, `data/postgres` (+ `memory` for tests), `billing/{polar,stripe,razorpay}`, `media/s3`, `email/{resend,smtp,console}` | The ONLY place a driver/SDK is imported |
-| `src/components/` | `ui/` (shadcn on Base UI), `marketing/`, `sections/`, `product/`, `blog/`, `seo/`, … | Client components never import `src/server` or `src/adapters` |
-| `src/content/` | `defaults.ts` (default copy), `seed.ts`, `seed-posts.ts` | |
-| `src/styles/` | `tokens.css` (palette), `brand.css` (accent), `theme.css`, `prose.css` | Use tokens, never raw colours |
+| `src/server/mcp/` | MCP protocol + tools | Tools call services, never the DataStore |
+| `src/adapters/` | Auth, data (+ `memory` for tests), billing, media, email | The ONLY place a driver/SDK is imported |
+| `src/components/` | `ui/` (shadcn on Base UI) and the rest | Client components never import `src/server` or `src/adapters` |
+| `src/styles/` | `tokens.css` (palette), `brand.css` (accent) | Use tokens, never raw colours |
 | `drizzle/` | Generated SQL migrations | Generated, committed, never hand-edited after release |
-| `tests/` | Vitest; `tests/contract/` runs on memory and on Postgres with `TEST_DATABASE_URL` | |
-| `modules/` | Opt-in modules (AI, RAG, Redis), off until enabled per `modules/README.md` | Same rules as the core: services, store contracts and Drizzle custom migrations; `npm run typecheck:modules` checks them |
-| `examples/` | Two example apps on the kit (a B2B projects tool, a usage-billed API), not imported by the app | Built like the core: services, store contracts, SQL migrations; typechecked and tested by `npm run check` |
+| `tests/` | `tests/contract/` runs on memory and on Postgres with `TEST_DATABASE_URL` | |
+| `modules/` | Opt-in modules, off until enabled per `modules/README.md` | Same rules as the core: services, store contracts and Drizzle custom migrations; `npm run typecheck:modules` checks them |
+| `examples/` | Two example apps on the kit, not imported by the app | Built like the core; typechecked and tested by `npm run check` |
 | `docs/`, `deploy/` | Guides (also the website’s `/docs`, in the order of `docs/nav.json`); `deploy/backups/` backs up the database **and** the uploads | Update them when behaviour changes; a new page goes in `docs/nav.json` (CONTRIBUTING.md → “Writing docs”) |
-| `scripts/` | CLIs: setup, upgrade, db-migrate, seed, mcp-key, smoke, e2e, ds-sync; `load-env.mts` (the shared .env loader) | `setup`, `upgrade` and `ds-sync` run on plain Node (no `@/` imports) |
+| `scripts/` | CLIs; `load-env.mts` is the shared .env loader | `setup`, `upgrade` and `ds-sync` run on plain Node (no `@/` imports) |
 
 ## Setting up a site (not changing the template)
 
@@ -65,14 +63,14 @@ leaves the machine: a push, a deploy, a DNS record, a provider change.
 
 ## Invariants — don’t break these
 
-1. **Content in the first byte.** Public pages are Server Components rendered at request time. No content behind `useEffect`, nothing at `opacity: 0` on first paint, JSON-LD as a plain `<script>`. Never `revalidate` a page that reads data.
-2. **The build needs no secrets and no database.** Read env lazily through `src/server/env.ts` (`requireEnv`, `optionalEnv`), never at module scope.
+1. **Content in the first byte.** Public pages are Server Components rendered at request time. No content in a `"use client"` component or behind `useEffect`, nothing at `opacity: 0` on first paint, JSON-LD as a plain `<script>`. Never `revalidate` a page that reads data.
+2. **The build needs no secrets and no database.** Read env lazily through `src/server/env.ts` (`requireEnv`, `optionalEnv`), never at module scope and never `process.env` directly in app code.
 3. **Every write goes through a service** and is audited with before/after. Pages, route handlers and tools never write through `getData()` directly.
 4. **Access comes only from verified webhooks.** Entitlements are computed from `subscriptions`/`purchases` rows that a signature-verified webhook wrote, after re-fetching the object from the provider (Polar, Stripe or Razorpay); a redelivery re-applies the same state. Never from a redirect, query string or the client.
 5. **The proxy is optimistic.** `src/proxy.ts` checks cookie presence only. `requireUser()` / `requireAdmin()` in every page and action is the real check. `requireAdmin()` 404s. `tests/authz.test.ts` fails when one is missing or runs after other work, and on any handler it can't read (define handlers in the file, don't re-export or wrap them); a new route handler goes in its `ROUTES` map with its guard (or, if public, the reason).
 6. **A failed read throws — content too.** A section shows its default only when nothing is stored (or the stored value fails its schema). When the database is down, content, posts, users and billing reads all throw: the error page (500, `noindex`), never a renamed site serving the template's copy with a 200. `/api/health` (503) is what monitors watch. The landing page's latest-posts band is the one part that hides itself instead (SPEC invariant 3).
 7. **Never invent real-world identifiers** — domains, product ids, handles, testimonials, numbers. URLs come from `NEXT_PUBLIC_SITE_URL` (`siteUrl()`); unknown means empty and visibly TODO.
-8. **Independent by default.** No hosted auth, database, analytics or tracking. The billing provider and Resend stay optional. An opt-in module may add an optional third party (an AI provider, an embeddings endpoint): off until its key is set, and replaceable by a self-hosted OpenAI-compatible endpoint (`AI_BASE_URL`, `EMBEDDING_BASE_URL`).
+8. **Independent by default.** No hosted auth, database, analytics, backend service or tracking SDK: the stack is fixed (SPEC §1). The billing provider and Resend stay optional. An opt-in module may add an optional third party (an AI provider, an embeddings endpoint): off until its key is set, and replaceable by a self-hosted OpenAI-compatible endpoint (`AI_BASE_URL`, `EMBEDDING_BASE_URL`).
 9. **Accessible**: WCAG 2.2 AA in light and dark, keyboard-complete, labels, visible focus, 44 px targets, `prefers-reduced-motion`. Forms on public pages work without JavaScript.
 
 ## Rules that cost traffic
@@ -105,11 +103,10 @@ has the full reasoning; `npm run smoke` checks the ones marked †.
 
 Ask, in this order:
 
-1. **Is the content still in the first byte?** Prose, headings and JSON-LD in the server HTML, not after hydration.
+1. **Do invariants 1 and 6 still hold?** Content in the server HTML, not after hydration; a failed read throws, and a page that answers 200 with stand-in content during an outage is the bug.
 2. **Does it work with JavaScript off?** Public pages and forms do today — `npm run e2e` submits the admin and contact forms without it. Check, don’t assume.
-3. **Does it fail the right way?** A failed read throws (an error page, 500) — copy, blog, sitemap and feeds alike; defaults are only for “nothing stored yet”. A page that answers 200 with stand-in content during an outage is the bug.
-4. **Is the fact stated once?** A hostname, a slug pattern, a limit or a duration written in a second place is the bug, whatever it says today.
-5. **Will the next reader know why?** If a line exists because of a past failure, the comment names the failure.
+3. **Is the fact stated once?** A hostname, a slug pattern, a limit or a duration written in a second place is the bug, whatever it says today.
+4. **Will the next reader know why?** If a line exists because of a past failure, the comment names the failure.
 
 ## How the template stays in step with a design system
 
@@ -135,7 +132,7 @@ The admin editor (`/admin/content/<key>`) and the MCP `content_*` tools pick it 
 ### Add a public page
 1. `src/app/(marketing)/<slug>/page.tsx` — Server Component; `generateMetadata` returns `pageMetadata({ title, description, path, … })` from `src/shared/seo.ts` with `getSiteSeo()`.
 2. Add the path to `STATIC_PATHS` in `src/app/sitemap.ts`, and a nav link through the `navigation` content key (admin or defaults), not hard-coded.
-3. `npm run smoke` — it loads every page the sitemap lists outside the blog, changelog and legal collections (so your new page, once it’s in `STATIC_PATHS`) and checks its `<title>`, `<h1>`, meta description, JSON-LD validity, that it isn’t `noindex` and that its canonical names itself. Look for `page /<slug>` in its output.
+3. `npm run smoke` checks the new page once it’s in `STATIC_PATHS`; look for `page /<slug>` in its output.
 
 ### Add a service (a new write)
 `src/server/services/<area>.ts`, starting with `import "server-only"`:
@@ -197,19 +194,11 @@ a throwaway one).
 
 ## Don’ts
 
-- Don’t add a hosted auth, database, analytics or backend service, or a tracking SDK — the stack is fixed (SPEC §1).
-- Don’t import an SDK or driver outside `src/adapters/`.
-- Don’t write through the DataStore from a page, handler or tool; don’t skip `recordAudit`.
-- Don’t read `process.env` directly in app code; use `src/server/env.ts`.
-- Don’t use `"use client"` for content; don’t fetch page content in effects.
-- Don’t hand-edit an applied migration; generate a new one.
+The invariants, the map’s rules and the sections above are not repeated here.
+
 - Don’t build a filesystem path from env or user input without `/*turbopackIgnore: true*/` on the `resolve`/`join` and the `fs` call (see `src/server/services/media-storage.ts`): the build tracer would copy the whole repo — and a local `.data` database — into `.next/standalone`. CI fails the build if it does.
 - Don’t use `drizzle-kit push` against a real database; generate + migrate.
 - Don’t hard-code a domain, a provider price or product id, a price or a social handle.
-- Don’t run two processes on the embedded database.
-- Don’t guess Next.js 16 or library APIs — read `node_modules/next/dist/docs/` and the library’s types.
-- Don’t hand-edit a synced design-system file (`src/styles/{tokens,theme,base,motion,overlays}.css`, `src/components/ui/**`) without upstreaming it or wrapping it in a `ds-sync:keep` block.
-- Don’t store uploaded bytes in Postgres, or back up the database without the uploads (or the reverse).
 - Don’t copy anything personal into this repository — real domains, server addresses, hosting accounts, emails, names, local paths. Use `example.com` and placeholders. The only real names are the project’s own credit (“A DRISH LABS project” with drishlabs.com, where it is listed under /apps, and the DrisH31 GitHub owner; OpenShipKit has no website of its own), and on the site they render only while `isShowcase` (`src/shared/seo.ts`) is true, so a renamed fork never shows them.
 
 <!-- BEGIN:nextjs-agent-rules -->
